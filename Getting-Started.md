@@ -1,47 +1,58 @@
-﻿# Getting Started
+# Getting Started with ScopeFlow
+
+This guide covers dependency installation, bootstrapping, and basic usage patterns for Spring Boot and standalone Java applications.
+
+---
 
 ## Installation
 
+ScopeFlow artifacts are hosted on Maven Central under the group `io.github.frodygr`.
+
 ### Spring Boot Applications (Recommended)
 
-Add the starter to your `pom.xml`:
+Add the production starter to your `pom.xml`:
 
 ```xml
 <dependency>
     <groupId>io.github.frodygr</groupId>
     <artifactId>scopeflow-spring-boot-starter</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>1.0.2</version>
 </dependency>
 ```
 
-This single dependency includes:
-- `scopeflow-core` — Core API
-- `scopeflow-mdc` — SLF4J MDC integration
-- `scopeflow-spring-boot-autoconfigure` — Auto-configuration
-- Spring Boot starter
+This dependency transitively bundles:
+* `scopeflow-core`: The core execution engine, immutable `ScopeContext`, and lifecycle manager.
+* `scopeflow-mdc`: SLF4J MDC bridge with stack unwinding and key policies.
+* `scopeflow-spring-boot-autoconfigure`: Spring Boot 3 auto-configuration beans.
 
-### Non-Spring Applications
+For Gradle (Kotlin DSL):
 
-Use individual modules:
+```kotlin
+implementation("io.github.frodygr:scopeflow-spring-boot-starter:1.0.2")
+```
+
+### Standalone Java Applications (Without Spring)
+
+In microservices or libraries that do not use Spring Boot, declare only the specific modules required:
 
 ```xml
 <dependency>
     <groupId>io.github.frodygr</groupId>
     <artifactId>scopeflow-core</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>1.0.2</version>
 </dependency>
 
-<!-- Optional: MDC integration -->
+<!-- Optional: SLF4J MDC integration -->
 <dependency>
     <groupId>io.github.frodygr</groupId>
     <artifactId>scopeflow-mdc</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>1.0.2</version>
 </dependency>
 ```
 
-### BOM (Bill of Materials)
+### Maven Bill of Materials (BOM)
 
-To align all ScopeFlow versions:
+To manage versions consistently across multi-module projects, import the ScopeFlow BOM:
 
 ```xml
 <dependencyManagement>
@@ -49,7 +60,7 @@ To align all ScopeFlow versions:
         <dependency>
             <groupId>io.github.frodygr</groupId>
             <artifactId>scopeflow-bom</artifactId>
-            <version>0.1.0-SNAPSHOT</version>
+            <version>1.0.2</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -59,132 +70,143 @@ To align all ScopeFlow versions:
 
 ---
 
-## 5-Minute Quickstart
+## Quickstart
 
-### 1. Create a ScopeFlow instance
+### 1. Bootstrapping ScopeFlow
+
+In Spring Boot, a singleton `ScopeFlow` bean is automatically configured and available for injection:
 
 ```java
-// Spring Boot: auto-injected, just @Autowire it
 @Autowired
 private ScopeFlow scopeFlow;
+```
 
-// Non-Spring: build manually
+In standalone applications, configure an instance using `ScopeFlowBuilder`:
+
+```java
 ScopeFlow scopeFlow = ScopeFlowBuilder.create()
     .propagator(new MdcPropagator(MdcKeyPolicy.allowAll()))
     .build();
 ```
 
-### 2. Open a scope
+### 2. Defining a Context Scope
+
+Enclose technical or business operations in a standard `try-with-resources` block:
 
 ```java
-try (Scope scope = scopeFlow.open("order.process",
-        Map.of("order.id", "ORD-123", "customer.id", "CUST-456"))) {
+try (Scope scope = scopeFlow.open("order.process", Map.of(
+        "order.id", "ORD-123",
+        "customer.id", "CUST-456"
+))) {
+    log.info("Processing incoming order");
+    // MDC bindings active: [order.id=ORD-123 customer.id=CUST-456]
 
-    log.info("Processing order");
-    // MDC automatically contains: order.id=ORD-123, customer.id=CUST-456
-
-    // Enrich the scope dynamically
-    scope.put("status", "VALIDATED");
+    // Mutate the local scope dynamically if needed:
+    scope.put("order.status", "VALIDATED");
 
     processPayment();
     shipOrder();
 }
-// Scope closed — MDC cleaned up automatically
+// Upon exit, previous thread context is restored automatically.
 ```
 
-### 3. Access context anywhere
+### 3. Reading Ambient Context
+
+Any component down the synchronous call stack can access the ambient context without passing maps through method signatures:
 
 ```java
 public void processPayment() {
-    // Access the current context from anywhere in the call stack
     String orderId = scopeFlow.currentContext()
         .get("order.id")
-        .orElse("unknown");
+        .orElse("UNKNOWN");
 
-    log.info("Processing payment for order {}", orderId);
-    // Log output: [order.id=ORD-123] Processing payment for order ORD-123
+    log.info("Initiating payment transaction for {}", orderId);
 }
 ```
 
-### 4. Propagate to async threads
+### 4. Cross-Thread Context Propagation
+
+To propagate context across thread pool or virtual thread boundaries, wrap the target task with `scopeFlow.wrap()`:
 
 ```java
-// Wrap a Runnable — context propagates to the new thread
+// Propagate context to a worker Runnable
 executor.submit(scopeFlow.wrap(() -> {
-    log.info("Async work");
-    // MDC still has order.id=ORD-123!
+    log.info("Executing async task");
+    // MDC continues to contain order.id=ORD-123
 }));
 
-// Or wrap the entire executor
-ExecutorService wrapped = scopeFlow.wrapExecutor(existingExecutor);
-wrapped.submit(() -> {
-    // Context automatically available here too
+// Or wrap an entire ExecutorService:
+ExecutorService wrappedExecutor = scopeFlow.wrapExecutor(existingExecutor);
+wrappedExecutor.submit(() -> {
+    log.info("Ambient context restored on worker thread");
 });
 ```
 
-### 5. Nested scopes
+### 5. Hierarchical Scoping
+
+Nested scopes isolate their additions while preserving parent state:
 
 ```java
-try (Scope httpScope = scopeFlow.open("http.request",
-        Map.of("request.id", "abc-123"))) {
+try (Scope httpScope = scopeFlow.open("http.request", Map.of("request.id", "req-987"))) {
 
-    try (Scope dbScope = scopeFlow.open("db.query",
-            Map.of("query.table", "orders"))) {
-
-        // Both request.id and query.table are in context and MDC
-        log.info("Executing query");
+    try (Scope dbScope = scopeFlow.open("db.query", Map.of("db.table", "orders"))) {
+        // Active context: request.id=req-987, db.table=orders
+        log.info("Querying orders table");
     }
-    // query.table is gone, request.id still here
+    // db.table is popped from stack; request.id remains active
 
-    log.info("Continuing request");
+    log.info("Returning HTTP response");
 }
-// Everything cleaned up
+// All scope state cleared from thread
 ```
 
 ---
 
-## Spring Boot: Zero Configuration
+## Spring Boot Web MVC Correlation
 
-With the starter, ScopeFlow works out of the box:
+When using `scopeflow-spring-boot-starter`, the `ScopeFlowWebMvcInterceptor` automatically intercepts incoming HTTP requests:
+1. Extracts or generates a UUID correlation ID (`X-Request-ID` or `request.id`).
+2. Records `http.method` and `http.path`.
+3. Binds these attributes to the executing thread before controller logic runs.
+
+### Example Controller
 
 ```java
 @RestController
 public class OrderController {
 
-    @Autowired
-    private ScopeFlow scopeFlow;
+    private static final Logger log = LoggerFactory.getLogger(OrderController.class);
+    private final ScopeFlow scopeFlow;
+    private final OrderService orderService;
+
+    public OrderController(ScopeFlow scopeFlow, OrderService orderService) {
+        this.scopeFlow = scopeFlow;
+        this.orderService = orderService;
+    }
 
     @PostMapping("/orders")
-    public Order createOrder(@RequestBody OrderRequest request) {
-        // The MVC interceptor already opened a scope with:
-        //   request.id=<UUID or X-Request-ID header>
-        //   http.method=POST
-        //   http.path=/orders
-
-        try (Scope scope = scopeFlow.open("order.create")
-                .put("customer.id", request.customerId())) {
-
-            log.info("Creating order");
-            // Log: [req=abc-123] [cust=CUST-1] Creating order
-
+    public OrderResponse createOrder(@RequestBody OrderRequest request) {
+        // Ambient scope already holds request.id, http.method, and http.path
+        try (Scope scope = scopeFlow.open("order.create", Map.of("customer.id", request.customerId()))) {
+            log.info("Processing order creation");
             return orderService.create(request);
         }
     }
 }
 ```
 
-### Logback pattern to show MDC context
+### Logback Pattern
+
+To expose correlation keys in your application logs, reference the MDC keys in your `logback.xml` pattern:
 
 ```xml
-<pattern>%d{HH:mm:ss.SSS} [%thread] %-5level [req=%X{request.id:-}] [cust=%X{customer.id:-}] %logger{24} - %msg%n</pattern>
+<pattern>%d{ISO8601} [%thread] %-5level [req=%X{request.id:-} cust=%X{customer.id:-}] %logger{36} - %msg%n</pattern>
 ```
 
-### Sample log output
+### Sample Output
 
+```text
+2026-09-03T14:23:01.123 [virtual-1] INFO  [req=8f9a-11 cust=C-501] OrderController - Processing order creation
+2026-09-03T14:23:01.145 [virtual-1] INFO  [req=8f9a-11 cust=C-501] OrderService - Validating inventory stock
+2026-09-03T14:23:01.200 [virtual-4] INFO  [req=8f9a-11 cust=C-501] NotificationService - Dispatching confirmation email
 ```
-14:23:01.123 [virtual-1] INFO  [req=abc-123] [cust=CUST-1] OrderController - Creating order
-14:23:01.145 [virtual-1] INFO  [req=abc-123] [cust=CUST-1] PaymentService - Processing payment
-14:23:01.200 [virtual-2] INFO  [req=abc-123] [cust=CUST-1] NotificationService - [ASYNC] Sending notification
-```
-
-Notice how `request.id` and `customer.id` appear in all log lines, even on different threads!

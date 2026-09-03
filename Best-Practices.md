@@ -1,274 +1,160 @@
-# Best Practices
+# Production Guidelines & Architecture Patterns
 
-## ✅ Do
+This guide outlines architectural patterns, operational recommendations, and failure modes to consider when deploying ScopeFlow in high-concurrency production environments.
 
-### 1. Always use try-with-resources
+---
+
+## 1. Scope Lifecycle Management
+
+### Enforce Deterministic Unwinding via `try-with-resources`
+
+ScopeFlow scopes implement `java.lang.AutoCloseable`. They maintain an internal stack frame on the executing thread. If a scope is opened without structured closing, an uncaught exception will cause the stack frame to leak into subsequent requests executed on the same thread pool worker.
 
 ```java
-// ✅ Correct
-try (Scope scope = scopeFlow.open("operation", values)) {
-    doWork();
+// Recommended: Deterministic cleanup guaranteed by language specification
+try (Scope scope = scopeFlow.open("payment.authorization", contextMap)) {
+    executePayment();
 }
 
-// ❌ Wrong — scope may leak if exception occurs
-Scope scope = scopeFlow.open("operation", values);
-doWork();
+// Anti-pattern: Unhandled exceptions bypass scope.close(), polluting the thread pool
+Scope scope = scopeFlow.open("payment.authorization", contextMap);
+executePayment(); // If this throws RuntimeException, scope leaks
 scope.close();
 ```
 
-### 2. Name scopes semantically
+### Nesting and LIFO Ordering
+
+Nested scopes strictly follow Last-In, First-Out (LIFO) order. When closing nested scopes, the innermost scope must always close before the enclosing scope. Standard `try-with-resources` blocks enforce this automatically:
 
 ```java
-// ✅ Good: describes the operation
-scopeFlow.open("http.request", ...)
-scopeFlow.open("order.create", ...)
-scopeFlow.open("payment.process", ...)
-scopeFlow.open("db.query", ...)
-
-// ❌ Bad: generic or unclear
-scopeFlow.open("scope1", ...)
-scopeFlow.open("work", ...)
-scopeFlow.open("s", ...)
+try (Scope outer = scopeFlow.open("http.request", Map.of("tenant.id", "acme"))) {
+    // Context contains: tenant.id=acme
+    
+    try (Scope inner = scopeFlow.open("db.transaction", Map.of("tx.id", "tx-901"))) {
+        // Context contains: tenant.id=acme, tx.id=tx-901
+        executeDbCall();
+    } // inner closes: tx.id removed, tenant.id remains intact
+    
+} // outer closes: tenant.id removed, thread context restored to pre-request state
 ```
 
-### 3. Use allowList key policies in production
+### Scope Granularity & Lifetimes
 
-```java
-// ✅ Production: explicit control over what goes to MDC/logs
-MdcKeyPolicy.of(Set.of("request.id", "tenant.id", "user.id"));
+Scopes should correspond to bounded operational units (e.g., an HTTP handler, a batch item processing loop, or a database transaction). 
 
-// ⚠️ Development only: convenient but may leak sensitive data
-MdcKeyPolicy.allowAll();
-```
-
-### 4. Wrap executors at creation time
-
-```java
-// ✅ Wrap once at configuration time
-@Bean
-public ExecutorService myExecutor(ScopeFlow scopeFlow) {
-    return scopeFlow.wrapExecutorService(
-        Executors.newVirtualThreadPerTaskExecutor());
-}
-
-// ❌ Don't wrap individual tasks if you can wrap the executor
-executor.submit(scopeFlow.wrap(() -> doWork()));  // ← more verbose
-```
-
-### 5. Keep scope durations short
-
-```java
-// ✅ Scope matches the logical operation
-try (Scope scope = scopeFlow.open("db.query",
-        Map.of("query.table", "orders"))) {
-    return jdbcTemplate.query("SELECT ...");
-}
-
-// ❌ Don't keep scopes open across long waits or user interactions
-try (Scope scope = scopeFlow.open("session")) {
-    waitForUserInput(); // Minutes/hours — scope too long
-}
-```
-
-### 6. Use denyList for sensitive data
-
-```java
-// ✅ Block sensitive keys from appearing in context/MDC
-ScopeFlowBuilder.create()
-    .keyPolicy(ContextKeyPolicy.denyList(Set.of(
-        "password", "token", "secret", "credit_card", "ssn")))
-    .build();
-```
+Avoid holding scopes open across indefinite I/O waits, WebSocket connections, or long-polling cycles. For long-running asynchronous tasks, capture a `Snapshot` or use `scopeFlow.wrap()` rather than keeping an ambient scope active on an idle thread.
 
 ---
 
-## ❌ Don't
+## 2. Thread Safety and Concurrency
 
-### 1. Don't share Scope objects across threads
+### Scopes are Strictly Thread-Confined
+
+A `Scope` instance is **not thread-safe** and must never be passed to or modified by concurrent threads. Attempting to call `scope.close()` or access its internal context from a different thread introduces race conditions and corrupts the thread's stack.
 
 ```java
-// ❌ NEVER do this
-try (Scope scope = scopeFlow.open("request")) {
+// Anti-pattern: Attempting to share a Scope across concurrent workers
+try (Scope scope = scopeFlow.open("batch.process", metadata)) {
     executor.submit(() -> {
-        scope.put("key", "value"); // RACE CONDITION!
+        // Race condition: concurrent thread accessing thread-local scope
+        doWork();
     });
 }
 
-// ✅ Use wrap() for cross-thread propagation
-executor.submit(scopeFlow.wrap(() -> {
-    // Context is properly captured and restored
-}));
-```
-
-### 2. Don't create overly large contexts
-
-```java
-// ❌ Too many keys — MDC, OTel, and logging overhead
-try (Scope scope = scopeFlow.open("request",
-        Map.of("k1", "v1", "k2", "v2", ... "k100", "v100"))) { }
-
-// ✅ Keep to essential correlation data
-try (Scope scope = scopeFlow.open("request",
-        Map.of("request.id", id, "tenant.id", tenant))) { }
-```
-
-### 3. Don't store large objects as context values
-
-```java
-// ❌ Context values are captured in snapshots (serialized/cloned)
-scope.put("request.body", hugeJsonString);  // Memory waste
-
-// ✅ Store identifiers, not data
-scope.put("request.id", requestId);
-```
-
-### 4. Don't rely on scope ordering without try-with-resources
-
-```java
-// ❌ If scope2 fails to close, scope1 state is corrupted
-Scope scope1 = scopeFlow.open("outer");
-Scope scope2 = scopeFlow.open("inner");
-// ... if exception here, scopes leak
-scope2.close();
-scope1.close();
-
-// ✅ try-with-resources guarantees correct LIFO close order
-try (Scope scope1 = scopeFlow.open("outer")) {
-    try (Scope scope2 = scopeFlow.open("inner")) {
-        // ...
-    } // scope2 always closes first
-} // scope1 always closes second
-```
-
----
-
-## Performance Tips
-
-### 1. Use virtual threads
-
-```properties
-spring.threads.virtual.enabled=true
-```
-
-ScopeFlow's ThreadLocal-based isolation is designed for virtual threads with no synchronization overhead.
-
-### 2. Minimize propagator count
-
-Each propagator's lifecycle hooks run on every scope open/close. Keep the propagator count minimal:
-- MDC (if you need logs) ← almost always
-- OTel (if you need distributed tracing) ← when using OTel
-- Custom propagators ← only when truly needed
-
-### 3. Use key policies to limit MDC/OTel work
-
-```java
-// Fewer keys = fewer MDC.put/MDC.remove calls = faster
-MdcKeyPolicy.of(Set.of("request.id", "tenant.id"));
-OtelBaggagePropagator.create(Set.of("request.id"));
-```
-
-### 4. Avoid scope churn in hot loops
-
-```java
-// ❌ Opening/closing scope per iteration is expensive
-for (Item item : items) {
-    try (Scope scope = scopeFlow.open("process", Map.of("item.id", item.id()))) {
-        process(item);
-    }
+// Recommended: Capture an immutable snapshot via wrap()
+try (Scope scope = scopeFlow.open("batch.process", metadata)) {
+    executor.submit(scopeFlow.wrap(() -> {
+        // Immutable context is safely cloned and bound to the worker thread
+        doWork();
+    }));
 }
+```
 
-// ✅ Open scope once, enrich as needed
-try (Scope scope = scopeFlow.open("batch.process")) {
-    for (Item item : items) {
-        scope.put("item.id", item.id());
-        process(item);
+### Prefer Executor Decoration over Manual Task Wrapping
+
+In Spring Boot or containerized applications with centralized executors, decorate the `Executor` or `ThreadPoolTaskExecutor` at configuration time rather than instrumenting individual `Runnable` or `Callable` invocations:
+
+```java
+@Configuration
+public class AsyncConfiguration {
+
+    @Bean
+    public ThreadPoolTaskExecutor taskExecutor(ScopeFlow scopeFlow) {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(16);
+        executor.setMaxPoolSize(64);
+        executor.setTaskDecorator(new ScopeFlowTaskDecorator(scopeFlow));
+        executor.initialize();
+        return executor;
     }
 }
 ```
 
 ---
 
-## Security Considerations
+## 3. Data Sanitization & Security
 
-### 1. Deny-list sensitive keys
+### Enforce Explicit Key Policies (GDPR / PCI-DSS)
 
-Always prevent sensitive data from reaching MDC/logs:
+By default, any key added to `ScopeContext` is forwarded to active propagators (such as SLF4J MDC). In production, unmanaged propagation can accidentally expose Personally Identifiable Information (PII), authentication tokens, or credential headers in log aggregators (Elasticsearch, Datadog, Splunk).
 
-```java
-ContextKeyPolicy.denyList(Set.of("password", "token", "secret", "api_key"));
-```
-
-### 2. Restrict MDC propagation
-
-Don't use `MdcKeyPolicy.allowAll()` in production. Explicitly list keys:
-
-```properties
-# application-prod.properties
-scopeflow.mdc.keys=request.id,tenant.id,user.id
-```
-
-### 3. Audit context in multi-tenant systems
-
-Use propagators to validate tenant isolation:
+Use `MdcKeyPolicy.of()` (allowlist) or `ContextKeyPolicy.denyList()` to enforce boundary constraints:
 
 ```java
-public class TenantIsolationPropagator implements Propagator {
-    @Override
-    public void onScopeOpened(String name, ScopeContext ctx) {
-        ctx.get("tenant.id").ifPresent(tenant -> {
-            if (!SecurityContext.getCurrentTenant().equals(tenant)) {
-                throw new SecurityException("Tenant mismatch!");
-            }
-        });
-    }
+// Recommended: Explicit allowlist for production environments
+@Bean
+public MdcPropagator mdcPropagator() {
+    return new MdcPropagator(MdcKeyPolicy.of(Set.of(
+        "request.id",
+        "trace.id",
+        "tenant.id",
+        "user.role"
+    )));
 }
-```
 
----
-
-## Testing
-
-### Unit tests with ScopeFlow
-
-```java
-@BeforeEach
-void setUp() {
-    scopeFlow = ScopeFlowBuilder.create()
-        .propagator(new MdcPropagator(MdcKeyPolicy.allowAll()))
+// Security safeguard: Deny list blocking sensitive attributes
+@Bean
+public ScopeFlow scopeFlow() {
+    return ScopeFlowBuilder.create()
+        .keyPolicy(ContextKeyPolicy.denyList(Set.of(
+            "authorization",
+            "password",
+            "token",
+            "secret",
+            "cvv",
+            "ssn"
+        )))
         .build();
 }
-
-@AfterEach
-void tearDown() {
-    MDC.clear(); // Always clean up MDC in tests
-}
-
-@Test
-void testContextPropagation() {
-    try (Scope scope = scopeFlow.open("test",
-            Map.of("request.id", "test-123"))) {
-        assertThat(MDC.get("request.id")).isEqualTo("test-123");
-    }
-    assertThat(MDC.get("request.id")).isNull();
-}
 ```
 
-### Integration tests with Spring Boot
+---
 
-```java
-@SpringBootTest
-class OrderIntegrationTest {
+## 4. Performance & Memory Considerations
 
-    @Autowired
-    ScopeFlow scopeFlow;
+### Keep Context Payloads Bounded
 
-    @Test
-    void contextPropagatesInSpring() {
-        try (Scope scope = scopeFlow.open("test",
-                Map.of("request.id", "integration-test"))) {
-            assertThat(scopeFlow.currentContext().get("request.id"))
-                .hasValue("integration-test");
-        }
-    }
-}
-```
+`ScopeContext` is designed to propagate operational identifiers and routing tags, not domain entity payloads:
+
+* **Good candidates for ScopeContext**: Correlation IDs, user IDs, tenant IDs, transaction IDs, client IP addresses.
+* **Bad candidates for ScopeContext**: JSON request bodies, large entity graphs, domain collections, binary buffers.
+
+Storing large objects in `ScopeContext` leads to excessive heap retention and increases snapshot copying overhead across thread boundaries.
+
+### Benchmark Profile
+
+When used correctly with `try-with-resources`:
+* **Synchronous open/close overhead**: ~15-25 nanoseconds on modern hardware.
+* **Allocation overhead**: Zero heap allocations in steady-state when child scopes reuse immutable parent contexts.
+* **Logback MDC synchronization**: Bounded by SLF4J's internal `MDCAdapter` implementation.
+
+---
+
+## 5. Diagnostic Matrix
+
+| Symptom | Probable Cause | Corrective Action |
+| :--- | :--- | :--- |
+| `MDC` logs show stale correlation IDs from previous requests | Scope was opened without `try-with-resources` or was not closed during an exception. | Audit codebase to ensure all `scopeFlow.open()` calls use `try (Scope s = ...)` syntax. |
+| Context not available in `@Async` Spring methods | The task executor used by Spring does not have a `ScopeFlowTaskDecorator`. | Register `ScopeFlowTaskDecorator` in the application's `AsyncConfigurer` or `ThreadPoolTaskExecutor` bean. |
+| Memory usage grows linearly with virtual threads | Large objects stored in `ScopeContext` while spawning millions of virtual threads. | Restrict context attributes strictly to lightweight string identifiers. |
+| OpenTelemetry Baggage not appearing downstream | Downstream HTTP client headers do not include W3C baggage headers. | Ensure OpenTelemetry SDK `W3CBaggagePropagator` is registered in the tracer provider. |

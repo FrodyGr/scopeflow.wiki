@@ -1,36 +1,40 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/FrodyGr/scopeflow/main/docs/scopeflow-logo.jpg" alt="ScopeFlow Logo" width="180"/>
+  <img src="https://raw.githubusercontent.com/FrodyGr/scopeflow/main/docs/scopeflow-logo.jpg" alt="ScopeFlow" width="180"/>
 </p>
 
-### **ScopeFlow Documentation**
+### Documentation
 
-* 🏠 **[Home](Home)**
-* 🚀 **[Getting Started](Getting-Started)**
-
----
-
-### **Fundamentals**
-* 🧠 **[Core Concepts](Core-Concepts)**
-* 🔄 **[Context Propagation](Context-Propagation)**
-* 📝 **[MDC Logging](MDC-Logging)**
+* [Overview](Home)
+* [Getting Started](Getting-Started)
 
 ---
 
-### **Integrations**
-* 🍃 **[Spring Boot Integration](Spring-Boot-Integration)**
-* 🔭 **[OpenTelemetry Tracing](OpenTelemetry-Integration)**
-* 📊 **[Micrometer & Reactor](Micrometer-Integration)**
-* ⚡ **[ScopedValue & Loom](ScopedValue-Preview)**
+### Core Architecture
+
+* [Core Concepts & Lifecycle](Core-Concepts)
+* [Context Propagation Mechanics](Context-Propagation)
+* [MDC Logging & Correlation](MDC-Logging)
 
 ---
 
-### **Reference & Guides**
-* ⚙️ **[Configuration Reference](Configuration-Reference)**
-* 💡 **[Best Practices & Patterns](Best-Practices)**
+### Integrations
+
+* [Spring Boot Starter](Spring-Boot-Integration)
+* [OpenTelemetry Distributed Tracing](OpenTelemetry-Integration)
+* [Micrometer & Reactive Streams](Micrometer-Integration)
+* [ScopedValue & Virtual Threads](ScopedValue-Preview)
 
 ---
 
-### **Links**
-* 📦 [Maven Central Portal](https://central.sonatype.com/artifact/io.github.frodygr/scopeflow-bom)
-* 🐙 [GitHub Repository](https://github.com/FrodyGr/scopeflow)
-* ⚖️ [Apache 2.0 License](https://github.com/FrodyGr/scopeflow/blob/main/LICENSE)
+### Operations & Reference
+
+* [Configuration Reference](Configuration-Reference)
+* [Production Guidelines](Best-Practices)
+
+---
+
+### Resources
+
+* [Maven Central](https://central.sonatype.com/artifact/io.github.frodygr/scopeflow-bom)
+* [GitHub Repository](https://github.com/FrodyGr/scopeflow)
+* [License (Apache-2.0)](https://github.com/FrodyGr/scopeflow/blob/main/LICENSE)

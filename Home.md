@@ -1,119 +1,103 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/FrodyGr/scopeflow/main/docs/scopeflow-logo.jpg" alt="ScopeFlow Banner" width="650"/>
+  <img src="https://raw.githubusercontent.com/FrodyGr/scopeflow/main/docs/scopeflow-logo.jpg" alt="ScopeFlow Architecture" width="650"/>
 </p>
 
-# Welcome to the ScopeFlow Wiki
+# ScopeFlow Reference Documentation
 
-**The modern context propagation, structured logging, and distributed tracing bridge for Java 21+, Spring Boot, and Virtual Threads (Project Loom).**
+ScopeFlow is a high-throughput context propagation and correlation library designed for Java 21+ applications running on standard thread pools, reactive runtimes, and Project Loom virtual threads.
 
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](https://github.com/FrodyGr/scopeflow/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/FrodyGr/scopeflow/blob/main/LICENSE)
 [![Java](https://img.shields.io/badge/Java-21%2B-orange.svg)](https://openjdk.org/jeps/444)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.frodygr/scopeflow-bom.svg?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.frodygr/scopeflow-bom)
-[![CI/CD](https://github.com/FrodyGr/scopeflow/actions/workflows/publish.yml/badge.svg)](https://github.com/FrodyGr/scopeflow/actions)
+[![Build Status](https://github.com/FrodyGr/scopeflow/actions/workflows/publish.yml/badge.svg)](https://github.com/FrodyGr/scopeflow/actions)
 
 ---
 
-## 🎯 What is ScopeFlow?
+## Technical Overview
 
-Modern Java applications increasingly rely on **asynchronous execution**, **reactive streams**, and lightweight **virtual threads (Project Loom)**. 
+Context propagation in distributed Java microservices has historically relied on `java.lang.ThreadLocal` storage, primarily exposed through logging frameworks via SLF4J's Mapped Diagnostic Context (MDC). While sufficient for synchronous, single-threaded execution models, this paradigm introduces significant failure modes in modern architectures:
 
-However, traditional context propagation mechanisms like `ThreadLocal` and SLF4J's `MDC` fail as soon as an asynchronous task or thread boundary is crossed:
+1. **Context Loss Across Async Boundaries**: Tasks submitted to `ExecutorService`, `ForkJoinPool`, or `CompletableFuture` execute on worker threads that do not inherit the calling thread's `ThreadLocal` state unless explicitly instrumented.
+2. **Virtual Thread Memory Overhead**: Allocating heavy `ThreadLocal` structures across millions of ephemeral virtual threads degrades carrier-thread scheduling performance and increases garbage collection pressure.
+3. **Trace Fragmenting**: Bridging technical logging IDs (e.g., correlation IDs) with distributed telemetry (OpenTelemetry `Baggage` or W3C Trace Context) often requires disjointed interceptors and boilerplate instrumentation.
 
-```java
-// Traditional MDC issue:
-MDC.put("order.id", "ORD-9988");
-executor.submit(() -> {
-    // 💥 Context lost! MDC.get("order.id") returns null!
-    log.info("Processing order"); 
-});
-```
-
-**ScopeFlow completely eliminates this problem.** It acts as a unified context broker that automatically propagates technical and business metadata across:
-- 🧵 **Platform & Virtual Threads** (Executors, CompletableFutures, ForkJoinPool)
-- 📝 **SLF4J MDC Logging** (correlated logs in Logback/Log4j2 with automatic cleanups)
-- 🔭 **OpenTelemetry Baggage** (propagates across microservices via distributed tracing headers)
-- 📊 **Micrometer Context Propagation** (Project Reactor & WebFlux reactive chains)
-- ⚡ **Java 23+ ScopedValue & StructuredTaskScope** (structured concurrency support)
+ScopeFlow resolves these issues by introducing an immutable, stack-based context abstraction (`ScopeContext`) governed by deterministic `AutoCloseable` scopes.
 
 ---
 
-## 📐 Architecture Diagram
+## Architectural Workflow
+
+The following diagram illustrates how incoming technical and business metadata is captured by ScopeFlow, encapsulated into an immutable context, and dispatched to underlying logging, tracing, and async subsystems:
 
 ```mermaid
 flowchart TD
-    subgraph Client["Incoming Request"]
-        HTTP["HTTP / REST / gRPC Request"]
+    subgraph Ingress["Ingress Layer"]
+        REQ["Inbound Request (HTTP, gRPC, Messaging)"]
     end
 
-    subgraph ScopeFlow["ScopeFlow Context Manager"]
-        SF["ScopeFlow.open('scope.name', contextMap)"]
+    subgraph CoreEngine["ScopeFlow Core Runtime"]
+        SF["ScopeFlow.open(scopeName, contextMap)"]
+        STACK["Thread-Bound Scoped Stack"]
         CTX[("Immutable ScopeContext")]
-        SF --> CTX
+        SF --> STACK
+        STACK --> CTX
     end
 
-    subgraph Propagators["Active Bridges & Propagators"]
-        MDC["SLF4J MDC Propagator<br/>(Logs & Correlation ID)"]
-        OTEL["OpenTelemetry Propagator<br/>(Trace Baggage)"]
-        MICRO["Micrometer Propagator<br/>(Reactor & Metrics)"]
-        SCOPED["ScopedValue Propagator<br/>(Java 21/23 Loom)"]
+    subgraph Bridges["Configured Propagator Bridges"]
+        MDC["SLF4J MDC Bridge (Log Correlation)"]
+        OTEL["OpenTelemetry Baggage Bridge"]
+        MICRO["Micrometer Context Bridge"]
+        SCOPED["Java 23 ScopedValue Bridge"]
     end
 
-    subgraph Execution["Async & Cross-Thread Boundaries"]
-        VT["Virtual Threads (Loom)"]
-        EX["ThreadPoolTaskExecutor / Async"]
-        CF["CompletableFuture / ForkJoinPool"]
+    subgraph Execution["Target Execution Concurrency"]
+        VT["Virtual Threads (Project Loom)"]
+        TP["Platform Thread Pools (Executors)"]
+        RX["Reactive Streams (Project Reactor)"]
     end
 
-    HTTP --> SF
+    REQ --> SF
     CTX --> MDC
     CTX --> OTEL
     CTX --> MICRO
     CTX --> SCOPED
 
-    MDC & OTEL & MICRO & SCOPED -->|Automatic Context Restore| Execution
+    MDC & OTEL & MICRO & SCOPED -.->|Context Restored on Execution| Execution
 ```
 
 ---
 
-## 📚 Complete Documentation Index
+## Design Principles
 
-Use the navigation sidebar on the right or explore the chapters below:
-
-### 1. [🚀 Getting Started](Getting-Started)
-Everything you need to install ScopeFlow via Maven Central or Gradle, configure your first scope, and integrate it in under 5 minutes.
-
-### 2. [🧠 Core Concepts](Core-Concepts)
-Deep dive into the architectural design: `Scope`, `ScopeContext`, `Propagator`, snapshots, nesting scopes, and deterministic resource lifecycle.
-
-### 3. [🍃 Spring Boot Integration](Spring-Boot-Integration)
-Learn about the `scopeflow-spring-boot-starter`: auto-configuration, `ScopeFlowWebMvcInterceptor`, automatic request ID generation, and `@Async` integration.
-
-### 4. [🔄 Context Propagation](Context-Propagation)
-Explore wrappers (`wrap(Runnable)`, `wrap(Callable)`), decorator executors (`ScopeFlowTaskDecorator`), and seamless virtual thread handoffs.
-
-### 5. [📝 MDC Logging](MDC-Logging)
-How ScopeFlow handles SLF4J MDC without memory leaks: push/pop stack handling, MDC key policies (allow/deny lists, prefix filters), and Logback configuration.
-
-### 6. [🔭 OpenTelemetry Integration](OpenTelemetry-Integration)
-Propagate business context into OpenTelemetry `Baggage` and correlate traces across microservices automatically.
-
-### 7. [📊 Micrometer Integration](Micrometer-Integration)
-Bridge Spring Boot 3's Micrometer Context Propagation to support Project Reactor, WebFlux, and reactive pipelines.
-
-### 8. [⚡ ScopedValue & StructuredTaskScope](ScopedValue-Preview)
-Modern Java 21/23 preview features: benchmarked ScopedValue performance and concurrent branching with `StructuredTaskScope.ShutdownOnFailure`.
-
-### 9. [⚙️ Configuration Reference](Configuration-Reference)
-Comprehensive reference table of all `application.yml` properties, defaults, and programmatic `ScopeFlowBuilder` options.
-
-### 10. [💡 Best Practices & FAQ](Best-Practices)
-Essential recommendations, production tips, security considerations, and common pitfalls to avoid.
+* **Deterministic Lifecycle**: Every context boundary implements `AutoCloseable`. Exiting a `try-with-resources` block guarantees that the enclosing scope is restored, preventing thread-local leakage in pooled environments.
+* **Immutability by Default**: `ScopeContext` is unmodifiable. Child scopes inherit parent attributes while isolating modifications to their immediate execution frame.
+* **Zero Overhead**: In synchronous paths, ScopeFlow avoids unnecessary map allocations, maintaining sub-microsecond latency.
+* **Pluggable Architecture**: Integrations with SLF4J, OpenTelemetry, Micrometer, and Spring Boot are isolated into standalone modules. Applications only depend on the adapters they actively utilize.
 
 ---
 
-## 📦 Maven Installation
+## Module Matrix
 
-Add the starter to your Spring Boot project (Java 21+):
+ScopeFlow is distributed as modular artifacts available on Maven Central under the `io.github.frodygr` group:
+
+| Artifact ID | Description | Primary Dependencies |
+| :--- | :--- | :--- |
+| `scopeflow-bom` | Bill of Materials for version alignment across all modules | *None* |
+| `scopeflow-core` | Core API, scope lifecycle, immutable context, and task wrappers | Java 21+ |
+| `scopeflow-mdc` | SLF4J MDC adapter with save/restore stack and key filtering policies | SLF4J API |
+| `scopeflow-spring-boot-starter` | Production starter with automatic configuration and Web MVC interceptor | Spring Boot 3.2+ |
+| `scopeflow-spring-boot-autoconfigure` | Auto-configuration classes and conditional bean definitions | Spring Boot 3.2+ |
+| `scopeflow-otel` | OpenTelemetry Baggage bridge for distributed trace correlation | OpenTelemetry API |
+| `scopeflow-micrometer` | Micrometer Context Propagation adapter for Project Reactor | Micrometer Context |
+| `scopeflow-scoped` | ScopedValue and StructuredTaskScope integration (Java 23 preview) | Java 23 (Preview) |
+
+---
+
+## Quickstart
+
+### 1. Maven Dependency
+
+Declare the Spring Boot starter in your `pom.xml`:
 
 ```xml
 <dependency>
@@ -123,56 +107,54 @@ Add the starter to your Spring Boot project (Java 21+):
 </dependency>
 ```
 
-Or for standalone (no Spring) projects:
-
-```xml
-<dependency>
-    <groupId>io.github.frodygr</groupId>
-    <artifactId>scopeflow-core</artifactId>
-    <version>1.0.2</version>
-</dependency>
-<dependency>
-    <groupId>io.github.frodygr</groupId>
-    <artifactId>scopeflow-mdc</artifactId>
-    <version>1.0.2</version>
-</dependency>
-```
-
----
-
-## ⚡ Quick 30-Second Example
+### 2. Basic Usage
 
 ```java
-@RestController
-public class PaymentController {
+@Service
+public class OrderProcessingService {
 
-    @Autowired
-    private ScopeFlow scopeFlow;
+    private static final Logger log = LoggerFactory.getLogger(OrderProcessingService.class);
+    private final ScopeFlow scopeFlow;
+    private final ExecutorService executor;
 
-    @PostMapping("/checkout")
-    public PaymentResponse checkout(@RequestBody CheckoutRequest request) {
-        // Automatically injects customer & transaction metadata into current thread, logs, and telemetry
-        try (Scope scope = scopeFlow.open("payment.process", Map.of(
-                "customer.id", request.customerId(),
-                "order.amount", request.amount()
+    public OrderProcessingService(ScopeFlow scopeFlow) {
+        this.scopeFlow = scopeFlow;
+        this.executor = Executors.newVirtualThreadPerTaskExecutor();
+    }
+
+    public void processOrder(String orderId, String customerId) {
+        // Bind business context for the duration of this execution block
+        try (Scope scope = scopeFlow.open("order.process", Map.of(
+                "order.id", orderId,
+                "customer.id", customerId
         ))) {
-            log.info("Processing checkout"); 
-            // Logback: [req=4f92] [customer.id=CUST-10] [order.amount=99.50] Processing checkout
+            log.info("Starting order validation");
+            // Logs include [order.id=ORD-101 customer.id=C-55]
 
-            // Context safely propagates to background virtual threads:
-            Thread.startVirtualThread(scopeFlow.wrap(() -> {
-                log.info("Auditing transaction asynchronously");
-                // Context is still preserved!
+            // Propagate context seamlessly to asynchronous virtual threads
+            executor.submit(scopeFlow.wrap(() -> {
+                log.info("Executing asynchronous payment settlement");
+                // Context is fully intact inside the worker thread
             }));
 
-            return paymentService.process(request);
-        } // Exiting the try-with-resources safely restores previous context!
+            executeInternalSteps();
+        }
+        // Scope exited: previous thread context is automatically restored
     }
 }
 ```
 
 ---
 
-<p align="center">
-  <sub>Have questions or need help? Check out our <a href="Best-Practices">Best Practices</a> or visit the <a href="https://github.com/FrodyGr/scopeflow">GitHub Repository</a>.</sub>
-</p>
+## Documentation Roadmap
+
+* **[Getting Started](Getting-Started)**: Step-by-step setup guide for Maven, Gradle, and standalone Java runtimes.
+* **[Core Concepts](Core-Concepts)**: Detailed specification of `Scope`, `ScopeContext`, `Snapshot`, and stack unwinding.
+* **[Spring Boot Integration](Spring-Boot-Integration)**: Configuring auto-configuration, HTTP request interception, and `@Async` decorators.
+* **[Context Propagation](Context-Propagation)**: Patterns for executors, schedulers, and reactive pipelines.
+* **[MDC Logging](MDC-Logging)**: SLF4J MDC bridging, allowlist policies, and Logback formatting patterns.
+* **[OpenTelemetry Integration](OpenTelemetry-Integration)**: Mapping business attributes to distributed W3C Baggage headers.
+* **[Micrometer Integration](Micrometer-Integration)**: Integrating with Micrometer Context Propagation and Project Reactor.
+* **[ScopedValue Preview](ScopedValue-Preview)**: Benchmarks and usage patterns for Java 23 `ScopedValue` and `StructuredTaskScope`.
+* **[Configuration Reference](Configuration-Reference)**: Complete reference of all `application.yml` properties.
+* **[Production Guidelines](Best-Practices)**: Concurrency patterns, memory management, and security considerations.
